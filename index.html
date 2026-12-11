@@ -133,8 +133,8 @@ footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-si
   <section id="ideasView" hidden>
     <form class="panel" id="ideaForm" autocomplete="off">
       <p class="hint">Tohle vidíš jen ty. Nové jméno se založí samo.</p>
-      <input id="iPerson" list="people" maxlength="40" placeholder="Pro koho" aria-label="Pro koho" required>
-      <datalist id="people"></datalist>
+      <div class="prio-pick" id="peopleChips"></div>
+      <input id="iPerson" maxlength="40" placeholder="Pro koho (klepni na jméno, nebo napiš nové)" aria-label="Pro koho" required>
       <div class="row">
         <input id="iText" maxlength="500" placeholder="Co tě napadlo (klidně i odkaz)" aria-label="Nápad" required>
         <button type="submit" class="primary" id="iSubmit">Přidat</button>
@@ -517,7 +517,7 @@ $("ideaForm").addEventListener("submit", async e => {
   try {
     if (person) await updateDoc(personRef(person.id), { ["ideas." + id]: idea });
     else await setDoc(personRef(newId()), { name, createdAt: Date.now(), ideas: { [id]: idea } });
-    $("iText").value = ""; toast("Zapsáno");
+    $("iText").value = ""; toast("Zapsáno"); paintChips();
   } catch (err) { ideaFail(err); }
   finally { $("iSubmit").disabled = false; }
 });
@@ -527,6 +527,14 @@ const confirmBtns = (key, yes) => S.confirmIdea === key
      h("button", { type: "button", class: "ghost", text: "Ne", onclick: () => { S.confirmIdea = null; renderPeople(); } })]
   : [h("button", { type: "button", class: "ghost", text: "✕", "aria-label": "Smazat", onclick: () => { S.confirmIdea = key; renderPeople(); } })];
 
+const sameName = (a, b) => a.trim().toLocaleLowerCase("cs") === b.trim().toLocaleLowerCase("cs");
+function paintChips() {
+  const cur = $("iPerson").value;
+  $("peopleChips").replaceChildren(...(S.sortedPeople || []).map(p =>
+    h("button", { type: "button", "aria-pressed": String(!!cur && sameName(cur, p.name)), text: p.name,
+      onclick: () => { $("iPerson").value = p.name; paintChips(); $("iText").focus(); } })));
+}
+$("iPerson").addEventListener("input", paintChips);
 function personCard(p) {
   const ideas = Object.entries(p.ideas || {}).sort(([, a], [, b]) => (a.bought - b.bought) || (b.createdAt - a.createdAt));
   const left = ideas.filter(([, i]) => !i.bought).length;
@@ -548,7 +556,7 @@ function personCard(p) {
 
 function renderPeople() {
   const sorted = [...S.people].sort((a, b) => a.name.localeCompare(b.name, "cs"));
-  $("people").replaceChildren(...sorted.map(p => h("option", { value: p.name })));
+  S.sortedPeople = sorted; paintChips();
   $("peopleList").replaceChildren(...(sorted.length ? sorted.map(personCard)
     : [h("div", { class: "empty", text: S.peopleLoaded ? "Zatím žádné nápady." : "Načítám…" })]));
 }
