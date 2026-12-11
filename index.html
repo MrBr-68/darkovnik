@@ -95,6 +95,16 @@ textarea{resize:vertical;min-height:60px}
 .or{margin-top:4px}
 .cta{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap}
 a.btn{display:inline-block;text-decoration:none;border-radius:999px;padding:7px 14px;background:var(--accent);color:var(--accent-fg);font-weight:600}
+.person{gap:8px}
+.person-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.person h3{overflow-wrap:anywhere}
+.idea{display:flex;align-items:flex-start;gap:10px;border-top:1px solid var(--line);padding-top:8px}
+.idea label{display:flex;gap:10px;flex:1;min-width:0;align-items:flex-start;cursor:pointer}
+.idea input{width:20px;height:20px;flex:none;margin:1px 0 0;accent-color:var(--pine)}
+.idea span{overflow-wrap:anywhere;min-width:0}
+.idea span a{color:var(--accent)}
+.idea.bought span{text-decoration:line-through;color:var(--muted)}
+#ideasView{display:flex;flex-direction:column;gap:12px}
 footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 @media (max-width:480px){.more{grid-template-columns:1fr}.thumb{width:64px;height:64px}}
 </style>
@@ -113,6 +123,25 @@ footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-si
   </header>
 
   <div id="notice" class="notice" hidden></div>
+
+  <div class="seg" id="tabSeg" style="align-self:flex-start" hidden>
+    <button type="button" id="tList" aria-pressed="true">Můj seznam</button>
+    <button type="button" id="tIdeas" aria-pressed="false">Nápady pro blízké</button>
+  </div>
+
+  <!-- owner only: private gift ideas -->
+  <section id="ideasView" hidden>
+    <form class="panel" id="ideaForm" autocomplete="off">
+      <p class="hint">Tohle vidíš jen ty. Nové jméno se založí samo.</p>
+      <input id="iPerson" list="people" maxlength="40" placeholder="Pro koho" aria-label="Pro koho" required>
+      <datalist id="people"></datalist>
+      <div class="row">
+        <input id="iText" maxlength="500" placeholder="Co tě napadlo (klidně i odkaz)" aria-label="Nápad" required>
+        <button type="submit" class="primary" id="iSubmit">Přidat</button>
+      </div>
+    </form>
+    <div id="peopleList" style="display:flex;flex-direction:column;gap:12px"></div>
+  </section>
 
   <!-- landing: no list in the address, not signed in -->
   <section class="panel" id="landing" hidden>
@@ -230,7 +259,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, onAuthStateChanged, signInAnonymously, signInWithPopup, GoogleAuthProvider, signOut,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot }
+import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, deleteField }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = initializeApp(firebaseConfig);
@@ -334,6 +363,7 @@ const S = {
   editing: null, prio: 2, image: null, confirmDel: null, busy: false,
   name: store.get("darkovnik-name") || "",
   unsubs: [], showLogin: false,
+  tab: "list", people: [], peopleLoaded: false, confirmIdea: null,
 };
 const ownerMode = () => S.isOwner && !S.guestView;
 
@@ -471,6 +501,60 @@ $("btnName").addEventListener("click", () => {
   $("namePanel").hidden = true; notice(""); toast("Díky, " + n + ". Teď si můžeš dárek zamluvit.");
 });
 
+/* ---------- private ideas (owner only) ---------- */
+const personRef = id => doc(db, "private", S.user.uid, "people", id);
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const ideaFail = err => { console.error(err); toast("Nepovedlo se uložit."); };
+
+$("ideaForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const name = $("iPerson").value.trim(), text = $("iText").value.trim();
+  if (!name || !text) return;
+  if (!S.peopleLoaded) { toast("Nápady se ještě nenačetly."); return; }
+  const id = newId(), idea = { text, bought: false, createdAt: Date.now() };
+  const person = S.people.find(p => p.name.toLocaleLowerCase("cs") === name.toLocaleLowerCase("cs"));
+  $("iSubmit").disabled = true;
+  try {
+    if (person) await updateDoc(personRef(person.id), { ["ideas." + id]: idea });
+    else await setDoc(personRef(newId()), { name, createdAt: Date.now(), ideas: { [id]: idea } });
+    $("iText").value = ""; toast("Zapsáno");
+  } catch (err) { ideaFail(err); }
+  finally { $("iSubmit").disabled = false; }
+});
+
+const confirmBtns = (key, yes) => S.confirmIdea === key
+  ? [h("button", { type: "button", class: "primary", text: "Smazat", onclick: () => { S.confirmIdea = null; yes().catch(ideaFail); renderPeople(); } }),
+     h("button", { type: "button", class: "ghost", text: "Ne", onclick: () => { S.confirmIdea = null; renderPeople(); } })]
+  : [h("button", { type: "button", class: "ghost", text: "✕", "aria-label": "Smazat", onclick: () => { S.confirmIdea = key; renderPeople(); } })];
+
+function personCard(p) {
+  const ideas = Object.entries(p.ideas || {}).sort(([, a], [, b]) => (a.bought - b.bought) || (b.createdAt - a.createdAt));
+  const left = ideas.filter(([, i]) => !i.bought).length;
+  return h("div", { class: "card person" }, [
+    h("div", { class: "person-head" }, [
+      h("h3", { text: p.name }),
+      h("div", { class: "owner-actions" }, [h("span", { class: "price", text: "nekoupeno: " + left }), ...confirmBtns(p.id, () => deleteDoc(personRef(p.id)))]),
+    ]),
+    ...ideas.map(([id, i]) => {
+      const box = h("input", { type: "checkbox", onchange: e => updateDoc(personRef(p.id), { ["ideas." + id + ".bought"]: e.target.checked }).catch(ideaFail) });
+      box.checked = !!i.bought;
+      return h("div", { class: "idea" + (i.bought ? " bought" : "") }, [
+        h("label", {}, [box, h("span", {}, linkify(i.text))]),
+        ...confirmBtns(p.id + "/" + id, () => updateDoc(personRef(p.id), { ["ideas." + id]: deleteField() })),
+      ]);
+    }),
+  ]);
+}
+
+function renderPeople() {
+  const sorted = [...S.people].sort((a, b) => a.name.localeCompare(b.name, "cs"));
+  $("people").replaceChildren(...sorted.map(p => h("option", { value: p.name })));
+  $("peopleList").replaceChildren(...(sorted.length ? sorted.map(personCard)
+    : [h("div", { class: "empty", text: S.peopleLoaded ? "Zatím žádné nápady." : "Načítám…" })]));
+}
+$("tList").addEventListener("click", () => { S.tab = "list"; render(); });
+$("tIdeas").addEventListener("click", () => { S.tab = "ideas"; renderPeople(); render(); });
+
 /* ---------- render ---------- */
 function card(it) {
   const c = S.claims[it.id];
@@ -532,12 +616,19 @@ function render() {
   $("ctaLink").textContent = isReal ? "Přejít na můj seznam" : "Chci taky vlastní seznam";
   $("ctaLink").href = location.pathname;
   if (S.isOwner && S.list && document.activeElement !== $("listName")) $("listName").value = S.list.name || "";
-  $("viewSeg").hidden = !S.isOwner;
+  const ideasOn = S.isOwner && S.tab === "ideas";
+  if (ideasOn) S.guestView = false;
+  $("tabSeg").hidden = !S.isOwner;
+  $("tList").setAttribute("aria-pressed", String(!ideasOn));
+  $("tIdeas").setAttribute("aria-pressed", String(ideasOn));
+  $("ideasView").hidden = !ideasOn;
+  $("list").hidden = ideasOn;
+  $("viewSeg").hidden = !S.isOwner || ideasOn;
   $("vOwner").setAttribute("aria-pressed", String(!S.guestView));
   $("vGuest").setAttribute("aria-pressed", String(S.guestView));
-  form.hidden = !ownerMode();
-  $("sharePanel").hidden = !ownerMode();
-  $("bar").hidden = !hasList;
+  form.hidden = !ownerMode() || ideasOn;
+  $("sharePanel").hidden = !ownerMode() || ideasOn;
+  $("bar").hidden = !hasList || ideasOn;
   const real = !!(S.user && !S.user.isAnonymous);
   $("foot").hidden = !(real || hasList);
   $("footWho").textContent = real ? "Přihlášen: " + (S.user.email || S.user.displayName || "") : "";
@@ -554,7 +645,7 @@ function render() {
     ? (S.guestView ? "Takhle seznam vidí ostatní. Co si kdo zamluvil, ti neukážu." : "Co si kdo zamluvil, ti neukážu. Překvapení musí zůstat.")
     : "Klikni na „Beru to“, ať se dárek nekoupí dvakrát.";
   const empty = $("empty");
-  empty.hidden = !(S.loaded && items.length === 0);
+  empty.hidden = ideasOn || !(S.loaded && items.length === 0);
   if (!empty.hidden) empty.replaceChildren(
     h("strong", { text: S.isOwner ? "Zatím tu nic není" : "Seznam je zatím prázdný" }),
     S.isOwner ? "Napiš nahoru první přání, nebo vlož odkaz z e-shopu." : "Až sem něco přibude, uvidíš to tady.");
@@ -623,6 +714,12 @@ function subscribe() {
     S.items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     S.loaded = true; clearTimeout(t); notice(""); render();
   }, err => { clearTimeout(t); S.loaded = true; notice("Seznam se nepodařilo načíst. Je odkaz celý?"); console.error(err); render(); }));
+  if (S.isOwner) {
+    S.unsubs.push(onSnapshot(collection(db, "private", S.user.uid, "people"), snap => {
+      S.people = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      S.peopleLoaded = true; renderPeople();
+    }, err => { console.error(err); notice("Soukromé nápady se nenačetly. Přidal jsi nové pravidlo do Firestore?"); }));
+  }
   if (!S.isOwner) {
     ensureGuestAuth().then(() => {
       S.unsubs.push(onSnapshot(collection(db, "lists", S.listId, "claims"), snap => {
