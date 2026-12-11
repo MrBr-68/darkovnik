@@ -90,6 +90,11 @@ textarea{resize:vertical;min-height:60px}
 .empty strong{display:block;color:var(--fg);font-family:var(--display);font-size:20px;font-weight:500;margin-bottom:4px}
 .notice{font-size:13px;background:var(--gold-soft);color:var(--gold);border-radius:10px;padding:8px 12px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:999px;font-size:14px}
+.email-form{display:flex;flex-direction:column;gap:8px}
+.email-btns{display:flex;gap:8px;flex-wrap:wrap}
+.or{margin-top:4px}
+.cta{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap}
+a.btn{display:inline-block;text-decoration:none;border-radius:999px;padding:7px 14px;background:var(--accent);color:var(--accent-fg);font-weight:600}
 footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 @media (max-width:480px){.more{grid-template-columns:1fr}.thumb{width:64px;height:64px}}
 </style>
@@ -111,9 +116,25 @@ footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-si
 
   <!-- landing: no list in the address, not signed in -->
   <section class="panel" id="landing" hidden>
-    <h2>Založ si vlastní seznam přání</h2>
-    <p class="hint">Přihlásíš se jednou přes Google, aby seznam mohl upravovat jen ty. Ti, komu pošleš odkaz, žádný účet nepotřebují.</p>
+    <h2 id="landTitle">Založ si vlastní seznam přání</h2>
+    <p class="hint" id="landHint">Přihlásíš se jednou, aby seznam mohl upravovat jen ty. Ti, komu pošleš odkaz, žádný účet nepotřebují.</p>
     <div><button type="button" class="primary" id="btnLogin">Přihlásit se přes Google</button></div>
+    <p class="hint or">Nemáš Google účet (třeba na iPhonu)? Použij e-mail a heslo:</p>
+    <form id="emailForm" class="email-form" autocomplete="on">
+      <input id="eMail" type="email" autocomplete="email" placeholder="E-mail" aria-label="E-mail" required>
+      <input id="ePass" type="password" autocomplete="current-password" placeholder="Heslo (aspoň 6 znaků)" aria-label="Heslo" minlength="6" required>
+      <div class="email-btns">
+        <button type="submit" class="primary" id="btnEmailLogin">Přihlásit</button>
+        <button type="button" id="btnEmailSignup">Vytvořit účet</button>
+        <button type="button" class="ghost" id="btnReset">Zapomenuté heslo</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- guest: make your own list -->
+  <section class="panel cta" id="ownCta" hidden>
+    <span class="hint" id="ctaText">Taky chceš seznam přání? Založíš si ho za minutu.</span>
+    <a class="btn" id="ctaLink" href="./">Chci taky vlastní seznam</a>
   </section>
 
   <!-- owner: share link -->
@@ -122,6 +143,10 @@ footer{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-si
     <div class="share">
       <input id="shareUrl" readonly aria-label="Odkaz na seznam">
       <button type="button" class="primary" id="btnCopy">Kopírovat</button>
+    </div>
+    <div class="share">
+      <input id="listName" maxlength="60" placeholder="Název seznamu, např. Vánoce 2026 – Mirek" aria-label="Název seznamu">
+      <button type="button" id="btnRename">Přejmenovat</button>
     </div>
   </section>
 
@@ -202,7 +227,8 @@ const firebaseConfig = {
 /* ============================================== */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, signInAnonymously, signInWithPopup, GoogleAuthProvider, signOut }
+import { getAuth, onAuthStateChanged, signInAnonymously, signInWithPopup, GoogleAuthProvider, signOut,
+  signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -307,7 +333,7 @@ const S = {
   list: null, items: [], claims: {}, loaded: false,
   editing: null, prio: 2, image: null, confirmDel: null, busy: false,
   name: store.get("darkovnik-name") || "",
-  unsubs: [],
+  unsubs: [], showLogin: false,
 };
 const ownerMode = () => S.isOwner && !S.guestView;
 
@@ -498,7 +524,14 @@ function card(it) {
 
 function render() {
   const hasList = !!S.listId;
-  $("landing").hidden = hasList || !!(S.user && !S.user.isAnonymous);
+  const isReal = !!(S.user && !S.user.isAnonymous);
+  $("landing").hidden = isReal || (hasList && !S.showLogin);
+  $("landTitle").textContent = hasList ? "Přihlášení majitele seznamu" : "Založ si vlastní seznam přání";
+  $("ownCta").hidden = !hasList || S.isOwner || S.showLogin;
+  $("ctaText").textContent = isReal ? "Tohle je cizí seznam." : "Taky chceš seznam přání? Založíš si ho za minutu.";
+  $("ctaLink").textContent = isReal ? "Přejít na můj seznam" : "Chci taky vlastní seznam";
+  $("ctaLink").href = location.pathname;
+  if (S.isOwner && S.list && document.activeElement !== $("listName")) $("listName").value = S.list.name || "";
   $("viewSeg").hidden = !S.isOwner;
   $("vOwner").setAttribute("aria-pressed", String(!S.guestView));
   $("vGuest").setAttribute("aria-pressed", String(S.guestView));
@@ -535,7 +568,45 @@ const login = async () => {
   catch (err) { console.error(err); if (err.code !== "auth/popup-closed-by-user") notice("Přihlášení se nepovedlo (" + err.code + ")."); }
 };
 $("btnLogin").addEventListener("click", login);
-$("btnFootLogin").addEventListener("click", login);
+$("btnFootLogin").addEventListener("click", () => { S.showLogin = true; render(); $("landing").scrollIntoView({ behavior: "smooth" }); });
+
+const AUTH_MSG = {
+  "auth/invalid-credential": "Špatný e-mail nebo heslo.",
+  "auth/wrong-password": "Špatný e-mail nebo heslo.",
+  "auth/user-not-found": "Účet s tímhle e-mailem neexistuje. Klikni na Vytvořit účet.",
+  "auth/email-already-in-use": "Účet s tímhle e-mailem už existuje. Klikni na Přihlásit.",
+  "auth/weak-password": "Heslo musí mít aspoň 6 znaků.",
+  "auth/invalid-email": "Tohle nevypadá jako e-mail.",
+  "auth/missing-password": "Napiš heslo.",
+  "auth/too-many-requests": "Moc pokusů za sebou. Chvíli počkej a zkus to znovu.",
+  "auth/operation-not-allowed": "Přihlášení e-mailem ještě není zapnuté (Firebase → Authentication → Email/Password).",
+};
+const authMsg = err => AUTH_MSG[err && err.code] || "Nepovedlo se (" + (err && err.code || "chyba") + ").";
+const creds = () => [$("eMail").value.trim(), $("ePass").value];
+$("emailForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const [m, p] = creds();
+  try { await signInWithEmailAndPassword(auth, m, p); notice(""); }
+  catch (err) { notice(authMsg(err)); }
+});
+$("btnEmailSignup").addEventListener("click", async () => {
+  const [m, p] = creds();
+  if (!m || p.length < 6) { notice("Vyplň e-mail a heslo (aspoň 6 znaků)."); return; }
+  try { await createUserWithEmailAndPassword(auth, m, p); notice(""); toast("Účet vytvořen"); }
+  catch (err) { notice(authMsg(err)); }
+});
+$("btnReset").addEventListener("click", async () => {
+  const [m] = creds();
+  if (!m) { notice("Napiš nahoru svůj e-mail a klikni znovu na Zapomenuté heslo."); $("eMail").focus(); return; }
+  try { await sendPasswordResetEmail(auth, m); notice("Poslal jsem odkaz na změnu hesla na " + m + ". Mrkni i do spamu."); }
+  catch (err) { notice(authMsg(err)); }
+});
+$("btnRename").addEventListener("click", async () => {
+  const n = $("listName").value.trim().slice(0, 60);
+  if (!n || !S.isOwner) return;
+  try { await updateDoc(doc(db, "lists", S.listId), { name: n }); toast("Přejmenováno"); }
+  catch { toast("Přejmenování se nepovedlo."); }
+});
 $("btnLogout").addEventListener("click", async () => { await signOut(auth); location.href = location.pathname; });
 $("btnCopy").addEventListener("click", async () => {
   const inp = $("shareUrl");
@@ -571,12 +642,14 @@ onAuthStateChanged(auth, async user => {
     history.replaceState(null, "", "?l=" + user.uid);
   }
   const wasOwner = S.isOwner;
+  if (real) S.showLogin = false;
   S.isOwner = !!(real && S.listId === user.uid);
   if (S.isOwner) {
     const ref = doc(db, "lists", user.uid);
     try {
       const s = await getDoc(ref);
-      if (!s.exists()) await setDoc(ref, { name: "Přání – " + ((user.displayName || "").split(" ")[0] || "můj seznam"), createdAt: Date.now() });
+      const who = (user.displayName || "").split(" ")[0] || (user.email || "").split("@")[0] || "můj seznam";
+      if (!s.exists()) await setDoc(ref, { name: "Přání – " + who, createdAt: Date.now() });
     } catch (err) { console.error(err); notice("Nepodařilo se založit seznam. Jsou nastavená pravidla databáze?"); }
     $("shareUrl").value = location.origin + location.pathname + "?l=" + user.uid;
   }
